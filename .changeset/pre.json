@@ -1,0 +1,12 @@
+{
+  "mode": "pre",
+  "tag": "alpha",
+  "initialVersions": {
+    "@ningelschlingel/p2p-audio-video": "0.1.0-alpha.0",
+    "@ningelschlingel/p2p-chat": "0.1.0-alpha.0",
+    "@ningelschlingel/p2p-session": "0.1.0-alpha.0",
+    "@ningelschlingel/p2p-transfer": "0.1.0-alpha.0",
+    "@ningelschlingel/p2p-transport-peerjs": "0.1.0-alpha.0"
+  },
+  "changesets": []
+}
