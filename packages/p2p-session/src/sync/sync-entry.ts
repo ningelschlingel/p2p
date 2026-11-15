@@ -16,8 +16,8 @@ export interface LoggedEntry<T> {
   /** Position in the total order. Also a good enough time of day (milliseconds) for display. */
   readonly seq: number;
   /**
-   * The author. Entries passed on by other players carry this as claimed by them: as trustworthy
-   * as the players in the room.
+   * The author. History handed on by other players carries this as claimed by them: as
+   * trustworthy as the players in the room.
    */
   readonly from: SeatId;
   readonly value: T;
@@ -28,13 +28,23 @@ export interface SyncEntry<T> extends LoggedEntry<T> {
   readonly pending: boolean;
 }
 
-/** Decides whether a value from another browser is acceptable, and narrows its type. */
-export type SyncValueGuard<T> = (value: unknown, from: SeatId) => value is T;
+/**
+ * Checks the shape of a value from another browser, and narrows its type. Runs on every player and
+ * on every replay of history, so it must depend on the value alone: a check that depends on state
+ * (whose turn it is) would make players drop different entries. Rules belong in `authorize`.
+ */
+export type SyncValueGuard<T> = (value: unknown) => value is T;
+
+/**
+ * The host's rules: may `from` add this value now? Runs only on the host, and only once, when an
+ * entry is submitted. What the host confirmed is not judged again by anyone.
+ */
+export type SyncAuthorization<T> = (value: T, from: SeatId) => boolean;
 
 export const MAX_ENTRY_ID_LENGTH = 32;
 const MAX_SEAT_ID_LENGTH = 64;
 
-/** Entries come from other browsers: keep only well-formed ones with acceptable values. */
+/** Entries come from other browsers: keep only well-formed ones with well-formed values. */
 export function wellFormedEntries<T>(value: unknown, isValid: SyncValueGuard<T>): LoggedEntry<T>[] {
   return Array.isArray(value) ? value.filter((entry): entry is LoggedEntry<T> => isWellFormedEntry(entry, isValid)) : [];
 }
@@ -49,7 +59,7 @@ export function isWellFormedEntry<T>(value: unknown, isValid: SyncValueGuard<T>)
     typeof entry.from === 'string' &&
     entry.from.length > 0 &&
     entry.from.length <= MAX_SEAT_ID_LENGTH &&
-    isValid(entry.value, entry.from as SeatId)
+    isValid(entry.value)
   );
 }
 

@@ -8,7 +8,7 @@ import { staticPageEnvironment } from '../adapters/static-page-environment.js';
 import { newSeatId, toRoomCode, type PeerAddress, type RoomCode, type SeatId } from '../domain/identifiers.js';
 import { newPeerAddress } from '../domain/peer-address.js';
 import type { Room } from '../domain/room.js';
-import { problemFrom, type SessionProblem } from '../domain/session-problem.js';
+import { isTransient, problemFrom, type SessionProblem } from '../domain/session-problem.js';
 import { PeerMesh, type IncomingMediaCall, type PeerMessage } from '../mesh/peer-mesh.js';
 import type { Logger } from '../ports/logger.js';
 import type { PageEnvironment } from '../ports/page-environment.js';
@@ -147,6 +147,7 @@ export class Session {
     this.beginAttempt('recovering');
     this.meState.set(saved.seatId);
     this.nameState.set(saved.name);
+    let lastProblem: SessionProblem = 'network';
     for (let attempt = 1; attempt <= RECOVERY_ATTEMPTS; attempt++) {
       try {
         await this.directory.signIn();
@@ -157,16 +158,19 @@ export class Session {
         return;
       } catch (error) {
         if (this.phaseState.get() !== 'recovering') return; // the application moved on meanwhile
-        const problem = problemFrom(error);
-        if (problem !== 'network') {
-          const rejoinable = problem === 'seat-lost' ? saved.roomCode : null;
-          this.returnToIdle({ problem, keepSaved: false, rejoinable });
+        lastProblem = problemFrom(error);
+        if (!isTransient(lastProblem)) {
+          // The directory has spoken: the room or the seat is gone, or we may not have it.
+          const rejoinable = lastProblem === 'seat-lost' ? saved.roomCode : null;
+          this.returnToIdle({ problem: lastProblem, keepSaved: false, rejoinable });
           return;
         }
+        if (lastProblem === 'unknown') this.logger.warn('[p2p-session] unexpected error while recovering', error);
         if (attempt < RECOVERY_ATTEMPTS) await sleep(RECOVERY_BACKOFF_MS * attempt); // most likely offline
       }
     }
-    if (this.phaseState.get() === 'recovering') this.returnToIdle({ problem: 'network', keepSaved: true, rejoinable: null });
+    // Keeps the saved session: the next page load tries again.
+    if (this.phaseState.get() === 'recovering') this.returnToIdle({ problem: lastProblem, keepSaved: true, rejoinable: null });
   }
 
   /** Creates a room with me as host. Throws a DirectoryError. */
@@ -206,13 +210,13 @@ export class Session {
 
   /** Renames me, here and for everyone in the room. */
   async rename(name: string): Promise<void> {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    this.nameState.set(trimmed);
+    const normalized = this.normalizeName(name);
+    if (!normalized) return;
+    this.nameState.set(normalized);
     if (!this.membership) return;
     this.membership.save();
     try {
-      await this.membership.rename(trimmed);
+      await this.membership.rename(normalized);
     } catch (error) {
       this.logger.warn('[p2p-session] rename not published', error);
     }
@@ -228,10 +232,14 @@ export class Session {
 
   // --- messages -----------------------------------------------------------
 
-  /** Player -> host. On the host itself it is delivered locally. Best effort across a host change. */
-  sendCommand(type: string, payload?: unknown): void {
+  /**
+   * Player -> host. On the host itself it is delivered locally. Returns false when it could not be
+   * sent: not in a room, or no link to the host right now. A sent command may still be lost in a
+   * host change.
+   */
+  sendCommand(type: string, payload?: unknown): boolean {
     assertApplicationMessageType(type);
-    this.bus.sendCommand(type, payload);
+    return this.bus.sendCommand(type, payload);
   }
 
   /** Host only: to everyone, or just to `to`. Returns false when we are not the host. */
@@ -245,7 +253,7 @@ export class Session {
     return this.bus.onCommand(listener);
   }
 
-  /** Everyone: updates published by the host. Those of a replaced host are dropped. */
+  /** Everyone: updates published by the room's current host. All others are dropped. */
   onUpdate(listener: Listener<Update>): Unsubscribe {
     return this.bus.onUpdate(listener);
   }
@@ -283,8 +291,8 @@ export class Session {
   private async prepareAttempt(name: string): Promise<{ seatId: SeatId; address: PeerAddress }> {
     if (this.membership) await this.leave();
     this.beginAttempt('joining');
-    const trimmed = name.trim();
-    if (trimmed) this.nameState.set(trimmed);
+    const normalized = this.normalizeName(name);
+    if (normalized) this.nameState.set(normalized);
     try {
       await this.directory.signIn();
     } catch (error) {
@@ -294,6 +302,10 @@ export class Session {
     const seatId = newSeatId();
     this.meState.set(seatId);
     return { seatId, address: newPeerAddress(this.config.namespace, seatId) };
+  }
+
+  private normalizeName(name: string): string {
+    return name.trim().slice(0, this.config.maxNameLength);
   }
 
   private beginAttempt(phase: 'recovering' | 'joining'): void {
@@ -314,8 +326,8 @@ export class Session {
       logger: this.logger,
       currentName: () => this.nameState.get(),
       roomChanged: (changed) => {
-        this.bus.observeEpoch(changed.hostEpoch);
         this.roomState.set(changed);
+        this.bus.deliverHeldUpdates();
       },
       ended: (end) => {
         if (this.membership !== membership) return;

@@ -7,6 +7,7 @@ import {
   type Player,
   type SeatId,
   type Session,
+  type SessionPhase,
   type Store,
   type Unsubscribe,
 } from '@ningelschlingel/p2p-session';
@@ -15,7 +16,11 @@ import { CaptureDevice, type DeviceState } from './capture-device.js';
 import { VoiceActivity } from './voice-activity.js';
 
 export interface AudioVideoOptions {
-  /** Join the call again after a reload, when the tab was in it. Default: true. */
+  /**
+   * Join the call again after a reload, when the tab was in it and got its seat back in the same
+   * room. Default: false, because it starts the microphone without a click wherever the browser
+   * remembers the permission.
+   */
   readonly rejoinAfterReload?: boolean;
 }
 
@@ -87,13 +92,14 @@ export class AudioVideo {
   private readonly calls: CallMesh;
   private readonly rejoinAfterReload: boolean;
   private readonly rejoinKey: string;
+  private previousPhase: SessionPhase | null = null;
   private readonly subscriptions: Unsubscribe[];
 
   constructor(
     private readonly session: Session,
     options: AudioVideoOptions = {},
   ) {
-    this.rejoinAfterReload = options.rejoinAfterReload ?? true;
+    this.rejoinAfterReload = options.rejoinAfterReload ?? false;
     this.rejoinKey = `${session.config.namespace}:audio-video:joined`;
     this.mic = new CaptureDevice('audio', MICROPHONE_CONSTRAINTS, session.environment);
     this.cam = new CaptureDevice('video', CAMERA_CONSTRAINTS, session.environment);
@@ -136,10 +142,7 @@ export class AudioVideo {
       this.cam.track.subscribe((track) => this.calls.setTrack('video', track)),
       this.calls.remoteStreams.subscribe(() => this.applyLocalMutes()),
       this.locallyMutedValue.subscribe(() => this.applyLocalMutes()),
-      session.phase.subscribe((phase) => {
-        if (phase !== 'active') this.leave();
-        else if (this.rejoinAfterReload && this.wasJoinedBeforeReload()) void this.join();
-      }),
+      session.phase.subscribe((phase) => this.onSessionPhase(phase)),
     ];
   }
 
@@ -155,7 +158,7 @@ export class AudioVideo {
       }
       this.calls.start({ audio: this.mic.track.get(), video: this.cam.track.get() });
       this.joinedValue.set(true);
-      this.rememberJoined(true);
+      this.rememberCall();
     } finally {
       this.joiningValue.set(false);
     }
@@ -167,7 +170,7 @@ export class AudioVideo {
     this.mic.stop();
     this.cam.stop();
     this.joinedValue.set(false);
-    this.rememberJoined(false);
+    this.forgetCall();
   }
 
   setMuted(muted: boolean): void {
@@ -227,21 +230,48 @@ export class AudioVideo {
     }
   }
 
-  private rememberJoined(joined: boolean): void {
-    if (!this.rejoinAfterReload) return;
+  private onSessionPhase(phase: SessionPhase): void {
+    const previous = this.previousPhase;
+    this.previousPhase = phase;
+    if (phase === 'active') {
+      // Only the room the call was in: the memory of a call must never start the microphone elsewhere.
+      const callRoom = this.takeRememberedCall();
+      if (callRoom !== null && callRoom === this.session.roomCode.get()) void this.join();
+      return;
+    }
+    this.leave();
+    // The reload did not get the seat back: whatever room comes next, joining its call takes a click.
+    if (phase === 'idle' && previous === 'recovering') this.forgetCall();
+  }
+
+  private rememberCall(): void {
+    const room = this.session.roomCode.get();
+    if (!this.rejoinAfterReload || !room) return;
     try {
-      if (joined) sessionStorage.setItem(this.rejoinKey, '1');
-      else sessionStorage.removeItem(this.rejoinKey);
+      sessionStorage.setItem(this.rejoinKey, room);
     } catch {
       // storage unavailable: no rejoin after a reload
     }
   }
 
-  private wasJoinedBeforeReload(): boolean {
+  /** The room whose call this tab was in before the reload. Reading it forgets it. */
+  private takeRememberedCall(): string | null {
+    if (!this.rejoinAfterReload) return null;
     try {
-      return sessionStorage.getItem(this.rejoinKey) === '1';
+      const room = sessionStorage.getItem(this.rejoinKey);
+      sessionStorage.removeItem(this.rejoinKey);
+      return room;
     } catch {
-      return false;
+      return null;
+    }
+  }
+
+  private forgetCall(): void {
+    if (!this.rejoinAfterReload) return;
+    try {
+      sessionStorage.removeItem(this.rejoinKey);
+    } catch {
+      // storage unavailable: nothing to forget
     }
   }
 }

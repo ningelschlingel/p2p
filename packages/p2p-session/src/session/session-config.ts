@@ -9,6 +9,8 @@ export interface SessionConfig {
   readonly namespace: string;
   /** Seat limit for new rooms. */
   readonly maxPlayers: number;
+  /** Player names are cut to this length. Match it to what the room directory accepts. */
+  readonly maxNameLength: number;
   /** A saved session older than this is not restored. */
   readonly savedSessionTtlMs: number;
   /**
@@ -43,6 +45,7 @@ export interface SessionConfig {
 export const DEFAULT_SESSION_CONFIG: SessionConfig = Object.freeze({
   namespace: 'p2p',
   maxPlayers: 10,
+  maxNameLength: 40,
   savedSessionTtlMs: 6 * HOUR,
   seatGraceMs: 2 * MINUTE,
   leftGraceMs: 15 * SECOND,
@@ -65,6 +68,9 @@ export function resolveSessionConfig(overrides: Partial<SessionConfig> = {}): Se
   }
   if (!Number.isInteger(config.maxPlayers) || config.maxPlayers < 2) {
     throw new RangeError(`maxPlayers must be an integer of at least 2, got ${config.maxPlayers}`);
+  }
+  if (!Number.isInteger(config.maxNameLength) || config.maxNameLength < 1) {
+    throw new RangeError(`maxNameLength must be a positive integer, got ${config.maxNameLength}`);
   }
   if (config.hostLeaseMs <= config.roomTouchMs) {
     throw new RangeError('hostLeaseMs must be greater than roomTouchMs, or every host would look absent');

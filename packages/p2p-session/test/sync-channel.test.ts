@@ -9,6 +9,7 @@ import {
   type RoomCode,
   type SeatId,
   type Session,
+  type SyncAuthorization,
   type SyncChannel,
   type SyncOrdering,
   type SyncValueGuard,
@@ -25,7 +26,7 @@ describe('sync channel', () => {
     user: string,
     ordering: SyncOrdering,
     code?: RoomCode,
-    isValid: SyncValueGuard<string> = isText,
+    authorize?: SyncAuthorization<string>,
   ): Promise<{ session: Session; channel: SyncChannel<string>; code: RoomCode }> {
     const session = createSession({
       directory: backend.connect(user),
@@ -35,7 +36,10 @@ describe('sync channel', () => {
       logger: { warn: () => undefined },
     });
     sessions.push(session);
-    const channel = createSyncChannel(session, { name: 'notes', ordering, isValid });
+    const channel =
+      ordering === 'host'
+        ? createSyncChannel(session, { name: 'notes', ordering, isValid: isText, ...(authorize ? { authorize } : {}) })
+        : createSyncChannel(session, { name: 'notes', ordering, isValid: isText });
     if (code) await session.joinRoom(code, { name: user });
     return { session, channel, code: code ?? (await session.createRoom({ name: user })) };
   }
@@ -109,19 +113,35 @@ describe('sync channel', () => {
     expect(guest.channel.entries.get()).toMatchObject([{ value: 'too early', pending: false }]);
   });
 
-  it('with host ordering, lets the host reject entries', async () => {
+  it('with host ordering, lets the host reject entries, and tells the author', async () => {
     let hostSeat: SeatId | null = null;
-    const onlyTheHost: SyncValueGuard<string> = (value, from): value is string => isText(value, from) && from === hostSeat;
+    const onlyTheHost: SyncAuthorization<string> = (_value, from) => from === hostSeat;
     const host = await player('host', 'host', undefined, onlyTheHost);
     hostSeat = host.session.me.get();
     const guest = await player('guest', 'host', host.code, onlyTheHost);
     await vi.advanceTimersByTimeAsync(2_000);
+    const rejected: string[] = [];
+    guest.channel.onRejected((id) => rejected.push(id));
 
-    guest.channel.append('not allowed');
+    const refusedId = guest.channel.append('not allowed');
     host.channel.append('allowed');
     await vi.advanceTimersByTimeAsync(100);
 
     expect(values(host.channel)).toEqual(['allowed']);
-    expect(guest.channel.entries.get().filter((entry) => !entry.pending).map((entry) => entry.value)).toEqual(['allowed']);
+    expect(guest.channel.entries.get()).toMatchObject([{ value: 'allowed', pending: false }]);
+    expect(rejected).toEqual([refusedId]);
+  });
+
+  it('with host ordering, applies the rules only on the host: a late joiner gets the whole log', async () => {
+    const host = await player('host', 'host');
+    host.channel.append('first move');
+    host.channel.append('second move');
+    await vi.advanceTimersByTimeAsync(100);
+
+    // The late joiner's own rules would refuse everything, as rules judged against empty state do.
+    const late = await player('late', 'host', host.code, () => false);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(values(late.channel)).toEqual(['first move', 'second move']);
   });
 });

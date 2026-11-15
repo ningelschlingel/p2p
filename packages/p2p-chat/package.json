@@ -1,6 +1,6 @@
 {
   "name": "@ningelschlingel/p2p-chat",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Text chat on top of p2p-session.",
   "type": "module",
   "main": "./dist/index.js",
@@ -11,7 +11,10 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist",
+    "src"
+  ],
   "sideEffects": false,
   "repository": {
     "type": "git",
@@ -25,9 +28,9 @@
     "build": "tsc -b"
   },
   "peerDependencies": {
-    "@ningelschlingel/p2p-session": "^0.0.0"
+    "@ningelschlingel/p2p-session": "^0.1.0"
   },
   "devDependencies": {
-    "@ningelschlingel/p2p-session": "^0.0.0"
+    "@ningelschlingel/p2p-session": "^0.1.0"
   }
 }

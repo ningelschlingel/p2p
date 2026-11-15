@@ -9,8 +9,13 @@ export type { IncomingMediaCall, PeerMessage } from './mesh/peer-mesh.js';
 
 // Sync channels
 export { createSyncChannel } from './sync/sync-channel.js';
-export type { SyncChannel, SyncChannelOptions } from './sync/sync-channel.js';
-export type { LoggedEntry, SyncEntry, SyncOrdering, SyncValueGuard } from './sync/sync-entry.js';
+export type {
+  HostOrderedChannelOptions,
+  PeerOrderedChannelOptions,
+  SyncChannel,
+  SyncChannelOptions,
+} from './sync/sync-channel.js';
+export type { LoggedEntry, SyncAuthorization, SyncEntry, SyncOrdering, SyncValueGuard } from './sync/sync-entry.js';
 
 // Domain
 export { newSeatId, toPeerAddress, toRoomCode, toSeatId, toUserId } from './domain/identifiers.js';
@@ -19,7 +24,7 @@ export { isSeated, rosterOf, seatCount, seatOf, seatsInJoinOrder } from './domai
 export type { Room, Seat } from './domain/room.js';
 export { DirectoryError, isDirectoryError } from './domain/directory-error.js';
 export type { DirectoryErrorCode } from './domain/directory-error.js';
-export { problemFrom } from './domain/session-problem.js';
+export { isTransient, problemFrom } from './domain/session-problem.js';
 export type { SessionProblem } from './domain/session-problem.js';
 export { isLinked } from './domain/presence.js';
 export type { PeerPresence } from './domain/presence.js';

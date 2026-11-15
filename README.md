@@ -6,7 +6,7 @@ Framework-independent npm packages for browser peer-to-peer sessions: rooms, sea
 | --- | --- | --- |
 | `@ningelschlingel/p2p-session` | Core: rooms, seats, host control, host change, presence, command/update bus, large messages in parts. Defines the ports and ships in-memory adapters. | – |
 | `@ningelschlingel/p2p-peerjs` | Transport adapter for PeerJS: data links and media calls | `p2p-session`, `peerjs` (peer) |
-| `@ningelschlingel/p2p-chat` | Host-ordered text chat with history for late joiners | `p2p-session` (peer) |
+| `@ningelschlingel/p2p-chat` | Chat with text and attachments, history for late joiners; ordered between the peers or by the host | `p2p-session` (peer) |
 | `@ningelschlingel/p2p-transfer` | Files of any kind, pulled chunk by chunk from whoever has them, checked by SHA-256 | `p2p-session` (peer) |
 | `@ningelschlingel/p2p-audio-video` | Voice and video calls over the full mesh (experimental) | `p2p-session` (peer) |
 
@@ -43,7 +43,8 @@ const notes = createSyncChannel(session, { name: 'notes', ordering: 'peers', isV
 const moves = createSyncChannel(session, {
   name: 'moves',
   ordering: 'host',
-  isValid: (move, from): move is Move => isMove(move) && isTurnOf(from),
+  isValid: isMove,                           // shape only: runs on every player and on every replay
+  authorize: (move, from) => isTurnOf(from), // the rules: runs on the host only, when an entry is submitted
 });
 moves.append({ from: 'e2', to: 'e4' });
 moves.entries.subscribe((entries) => replay(entries));

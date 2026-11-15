@@ -141,6 +141,53 @@ describe('session', () => {
     expect(guest.players.get().every((player) => player.connected)).toBe(true);
   });
 
+  it('keeps trying to get the seat back when the directory fails without an explanation', async () => {
+    const saved = memorySessionPersistence();
+    const host = world.player('host', saved);
+    await host.createRoom({ name: 'Host' });
+    const seat = host.me.get();
+    host.dispose();
+
+    const directory = world.backend.connect('host');
+    const takeSeat = directory.takeSeat.bind(directory);
+    let failures = 2;
+    directory.takeSeat = async (...args) => {
+      if (failures-- > 0) throw new Error('backend hiccup'); // not a DirectoryError
+      return takeSeat(...args);
+    };
+    const reloaded = createSession({
+      directory,
+      transport: world.network.createTransport(),
+      persistence: saved,
+      environment: staticPageEnvironment(),
+      logger: silent,
+    });
+    const restoring = reloaded.restore();
+    await elapse(10_000);
+    await restoring;
+
+    expect(reloaded.phase.get()).toBe('active');
+    expect(reloaded.me.get()).toBe(seat);
+    reloaded.dispose();
+  });
+
+  it('cuts names to the configured length', async () => {
+    const host = world.player('host');
+    await host.createRoom({ name: `  ${'x'.repeat(100)}  ` });
+    expect(host.name.get()).toBe('x'.repeat(40));
+  });
+
+  it('says when a command could not be sent', async () => {
+    const host = world.player('host');
+    const guest = world.player('guest');
+    const code = await host.createRoom({ name: 'Host' });
+    await guest.joinRoom(code, { name: 'Guest' });
+
+    expect(guest.sendCommand('early')).toBe(false); // no link to the host yet
+    await elapse(2_000);
+    expect(guest.sendCommand('in time')).toBe(true);
+  });
+
   it('reports a missing room', async () => {
     const guest = world.player('guest');
     await expect(guest.joinRoom('NOPE1', { name: 'Guest' })).rejects.toMatchObject({ code: 'not-found' });

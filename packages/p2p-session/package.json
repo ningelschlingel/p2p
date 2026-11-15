@@ -1,6 +1,6 @@
 {
   "name": "@ningelschlingel/p2p-session",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Core session layer for browser p2p: rooms, seats, host, presence, adapter contract.",
   "type": "module",
   "main": "./dist/index.js",
@@ -11,7 +11,10 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist",
+    "src"
+  ],
   "sideEffects": false,
   "repository": {
     "type": "git",

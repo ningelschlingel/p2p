@@ -1,6 +1,6 @@
 {
   "name": "@ningelschlingel/p2p-transfer",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Peer-to-peer file transfer on top of p2p-session: files of any kind, fetched from whoever has them.",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,7 +12,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "src"
   ],
   "sideEffects": false,
   "repository": {
@@ -27,9 +28,9 @@
     "build": "tsc -b"
   },
   "peerDependencies": {
-    "@ningelschlingel/p2p-session": "^0.0.0"
+    "@ningelschlingel/p2p-session": "^0.1.0"
   },
   "devDependencies": {
-    "@ningelschlingel/p2p-session": "^0.0.0"
+    "@ningelschlingel/p2p-session": "^0.1.0"
   }
 }

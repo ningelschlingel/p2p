@@ -12,3 +12,11 @@ export type SessionProblem = DirectoryErrorCode | 'room-closed' | 'superseded' |
 export function problemFrom(error: unknown): SessionProblem {
   return isDirectoryError(error) ? error.code : 'unknown';
 }
+
+/**
+ * Worth another try: the directory could not be asked, or failed in a way it did not explain. Every
+ * other problem is the directory's answer, which trying again does not change.
+ */
+export function isTransient(problem: SessionProblem): boolean {
+  return problem === 'network' || problem === 'unknown';
+}

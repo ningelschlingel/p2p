@@ -1,6 +1,6 @@
 {
   "name": "@ningelschlingel/p2p-peerjs",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "PeerJS transport adapter for p2p-session: data links and media calls.",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,7 +12,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "src"
   ],
   "sideEffects": false,
   "repository": {
@@ -27,11 +28,11 @@
     "build": "tsc -b"
   },
   "peerDependencies": {
-    "@ningelschlingel/p2p-session": "^0.0.0",
+    "@ningelschlingel/p2p-session": "^0.1.0",
     "peerjs": "^1.5.5"
   },
   "devDependencies": {
-    "@ningelschlingel/p2p-session": "^0.0.0",
+    "@ningelschlingel/p2p-session": "^0.1.0",
     "peerjs": "^1.5.5"
   }
 }

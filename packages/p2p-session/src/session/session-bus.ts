@@ -24,6 +24,8 @@ const BusFrame = {
 } as const;
 
 const RESERVED_PREFIX = '_';
+/** Updates of a host change we have not heard of yet. Bounded: anyone can claim a future epoch. */
+const MAX_HELD_UPDATES = 64;
 
 export function assertApplicationMessageType(type: string): void {
   if (type.startsWith(RESERVED_PREFIX)) {
@@ -36,15 +38,23 @@ interface BusContext {
   room(): Room | null;
 }
 
+interface HeldUpdate {
+  readonly from: SeatId;
+  readonly update: Update;
+}
+
 /**
  * The host-authoritative message flow: players send commands to the host, the host publishes
  * updates to everyone. Other application messages go peer to peer, past the host.
+ *
+ * Who the host is, is the room directory's word: an update counts only if it comes from the seat
+ * the directory names as host, in the directory's current host era.
  */
 export class SessionBus {
   private readonly commands = new Emitter<Command>();
   private readonly updates = new Emitter<Update>();
   private readonly directMessages = new Emitter<PeerMessage>();
-  private highestEpoch = 0;
+  private heldUpdates: HeldUpdate[] = [];
 
   constructor(
     private readonly mesh: PeerMesh,
@@ -57,7 +67,7 @@ export class SessionBus {
     return this.commands.on(listener);
   }
 
-  /** Updates of a host that has since been replaced are dropped. */
+  /** Only updates of the room's current host arrive here. */
   onUpdate(listener: Listener<Update>): Unsubscribe {
     return this.updates.on(listener);
   }
@@ -66,21 +76,24 @@ export class SessionBus {
     return this.directMessages.on(listener);
   }
 
-  /** On the host itself the command is delivered locally. Best effort across a host change. */
-  sendCommand(type: string, payload: unknown): void {
+  /**
+   * On the host itself the command is delivered locally. Returns false when it could not be sent:
+   * not in a room, or no link to the host right now. A sent command may still be lost in a host change.
+   */
+  sendCommand(type: string, payload: unknown): boolean {
     const me = this.context.me();
     const room = this.context.room();
-    if (!me || !room) return;
+    if (!me || !room) return false;
     if (room.hostId === me) {
       this.commands.emit({ from: me, type, payload });
-      return;
+      return true;
     }
-    this.mesh.send(room.hostId, BusFrame.Command, { type, payload });
+    return this.mesh.send(room.hostId, BusFrame.Command, { type, payload });
   }
 
   /**
    * Host only: to everyone (the host included), or just to `to`, for example a snapshot for a
-   * player who just connected. Returns false when we are not the host.
+   * player who just connected. Returns false when we are not the host, or `to` is not linked.
    */
   publishUpdate(type: string, payload: unknown, to?: SeatId): boolean {
     const me = this.context.me();
@@ -93,13 +106,19 @@ export class SessionBus {
     return true;
   }
 
-  /** Host epochs are also learned from the room directory, which may know of a host change first. */
-  observeEpoch(epoch: number): void {
-    this.highestEpoch = Math.max(this.highestEpoch, epoch);
+  /** Call after the room changed: updates that were ahead of our view of the room may count now. */
+  deliverHeldUpdates(): void {
+    const room = this.context.room();
+    if (!room || this.heldUpdates.length === 0) return;
+    const held = this.heldUpdates;
+    this.heldUpdates = held.filter(({ update }) => update.epoch > room.hostEpoch);
+    for (const { from, update } of held) {
+      if (isFromCurrentHost(room, from, update)) this.updates.emit(update);
+    }
   }
 
   reset(): void {
-    this.highestEpoch = 0;
+    this.heldUpdates = [];
   }
 
   private route(message: PeerMessage): void {
@@ -108,7 +127,7 @@ export class SessionBus {
         this.receiveCommand(message);
         break;
       case BusFrame.Update:
-        this.receiveUpdate(message.payload);
+        this.receiveUpdate(message);
         break;
       default:
         if (!message.type.startsWith(RESERVED_PREFIX)) this.directMessages.emit(message);
@@ -123,11 +142,22 @@ export class SessionBus {
     this.commands.emit({ from: message.from, type: command.type, payload: command.payload });
   }
 
-  private receiveUpdate(payload: unknown): void {
-    const update = payload as Partial<Update> | undefined;
-    if (typeof update?.type !== 'string' || typeof update.epoch !== 'number') return;
-    if (update.epoch < this.highestEpoch) return; // from a host that has since been replaced
-    this.highestEpoch = update.epoch;
-    this.updates.emit({ epoch: update.epoch, type: update.type, payload: update.payload });
+  private receiveUpdate(message: PeerMessage): void {
+    const received = message.payload as Partial<Update> | undefined;
+    const room = this.context.room();
+    if (!room || typeof received?.type !== 'string' || typeof received.epoch !== 'number') return;
+    const update: Update = { epoch: received.epoch, type: received.type, payload: received.payload };
+    if (update.epoch > room.hostEpoch) {
+      // A new host may publish before the directory tells us about the change. Kept until it does.
+      this.heldUpdates.push({ from: message.from, update });
+      if (this.heldUpdates.length > MAX_HELD_UPDATES) this.heldUpdates.shift();
+      return;
+    }
+    // Else: from a host that has since been replaced, or from someone who is not the host at all.
+    if (isFromCurrentHost(room, message.from, update)) this.updates.emit(update);
   }
+}
+
+function isFromCurrentHost(room: Room, from: SeatId, update: Update): boolean {
+  return update.epoch === room.hostEpoch && from === room.hostId;
 }
