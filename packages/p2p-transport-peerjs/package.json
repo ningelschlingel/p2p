@@ -1,6 +1,6 @@
 {
   "name": "@ningelschlingel/p2p-transport-peerjs",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "PeerJS transport adapter for p2p-session: data links and media calls.",
   "type": "module",
   "main": "./dist/index.js",
@@ -33,7 +33,7 @@
     "peerjs": "^1.5.5"
   },
   "devDependencies": {
-    "@ningelschlingel/p2p-session": "^0.1.0-alpha.0",
+    "@ningelschlingel/p2p-session": "^0.1.0-alpha.1",
     "peerjs": "^1.5.5"
   },
   "license": "MIT"

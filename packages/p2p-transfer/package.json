@@ -1,6 +1,6 @@
 {
   "name": "@ningelschlingel/p2p-transfer",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "Peer-to-peer file transfer on top of p2p-session: files of any kind, fetched from whoever has them.",
   "type": "module",
   "main": "./dist/index.js",
@@ -32,7 +32,7 @@
     "@ningelschlingel/p2p-session": "^0.1.0-alpha.0"
   },
   "devDependencies": {
-    "@ningelschlingel/p2p-session": "^0.1.0-alpha.0"
+    "@ningelschlingel/p2p-session": "^0.1.0-alpha.1"
   },
   "license": "MIT"
 }
