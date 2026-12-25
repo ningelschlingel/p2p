@@ -52,6 +52,12 @@ export class ReplicatedLog<T> {
     return fresh.filter((entry) => this.ids.has(entry.id));
   }
 
+  remove(ids: ReadonlySet<string>): void {
+    if (![...ids].some((id) => this.ids.has(id))) return;
+    for (const id of ids) this.ids.delete(id);
+    this.value.update((entries) => entries.filter((entry) => !ids.has(entry.id)));
+  }
+
   clear(): void {
     this.value.set([]);
     this.ids.clear();

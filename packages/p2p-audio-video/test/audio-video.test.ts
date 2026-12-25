@@ -152,4 +152,113 @@ describe('audio-video', () => {
 
     expect(host.av.joined.get()).toBe(false);
   });
+
+  it('tells a player whose application opened the call late', async () => {
+    const host = player('host');
+    const code = await host.session.createRoom({ name: 'Host' });
+    const guest = createSession({
+      directory: backend.connect('guest'),
+      transport: network.createTransport(),
+      persistence: memorySessionPersistence(),
+      environment: staticPageEnvironment(),
+      logger: { warn: () => undefined },
+    });
+    sessions.push(guest);
+    await guest.joinRoom(code, { name: 'Guest' });
+    await host.av.join();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const late = createAudioVideo(guest);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(late.members.get()[host.session.me.get()!]?.inCall).toBe(true);
+  });
+
+  describe('with devices', () => {
+    class FakeTrack extends EventTarget {
+      readyState = 'live';
+      enabled = true;
+      constructor(readonly constraints: MediaTrackConstraints) {
+        super();
+      }
+      stop() {
+        this.readyState = 'ended';
+      }
+    }
+    let answer: (constraints: MediaTrackConstraints) => Promise<void>;
+    let tracks: FakeTrack[];
+
+    beforeEach(() => {
+      tracks = [];
+      answer = async () => undefined;
+      vi.stubGlobal('navigator', {
+        mediaDevices: {
+          getUserMedia: async (request: { audio?: MediaTrackConstraints; video?: MediaTrackConstraints }) => {
+            const constraints = (request.audio ?? request.video)!;
+            await answer(constraints);
+            const track = new FakeTrack(constraints);
+            tracks.push(track);
+            return { getTracks: () => [track], getAudioTracks: () => [track], getVideoTracks: () => [track] };
+          },
+        },
+      });
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    const failure = (name: string) => Object.assign(new Error(name), { name });
+
+    it('does not join after all when left while the prompt was open', async () => {
+      const { session, av } = player('host');
+      await session.createRoom({ name: 'Host' });
+      let allow!: () => void;
+      answer = () => new Promise((resolve) => (allow = resolve));
+      const joining = av.join();
+      av.leave();
+      expect(av.joining.get()).toBe(false);
+      allow();
+      await joining;
+
+      expect(av.joined.get()).toBe(false);
+      expect(tracks.map((track) => track.readyState)).toEqual(['ended']);
+    });
+
+    it('turns a camera preview off with the room, and on dispose', async () => {
+      const { session, av } = player('host');
+      await av.setCameraEnabled(true); // a preview in the lobby survives entering the room
+      await session.createRoom({ name: 'Host' });
+      expect(av.camera.get()).toBe('live');
+      await session.leave();
+      expect(av.camera.get()).toBe('off');
+
+      await av.setCameraEnabled(true);
+      av.dispose();
+      expect(tracks.map((track) => track.readyState)).toEqual(['ended', 'ended']);
+    });
+
+    it('tries again after access was denied', async () => {
+      const { av } = player('host');
+      answer = async () => Promise.reject(failure('NotAllowedError'));
+      await av.setCameraEnabled(true);
+      expect(av.camera.get()).toBe('blocked');
+      answer = async () => undefined;
+      await av.setCameraEnabled(true);
+      expect(av.camera.get()).toBe('live');
+    });
+
+    it('switches devices, keeps the old one when that fails, and falls back when it is unplugged', async () => {
+      const { av } = player('host');
+      await av.setCameraEnabled(true);
+      expect(await av.setCameraDevice('usb')).toBe(true);
+      expect(tracks.map((track) => track.readyState)).toEqual(['ended', 'live']);
+
+      answer = async ({ deviceId }) => (deviceId ? Promise.reject(failure('OverconstrainedError')) : undefined);
+      expect(await av.setCameraDevice('gone')).toBe(false);
+      expect(av.camera.get()).toBe('live');
+
+      tracks[1]!.dispatchEvent(new Event('ended'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(av.camera.get()).toBe('live');
+      expect(tracks[2]!.constraints.deviceId).toBeUndefined();
+    });
+  });
 });

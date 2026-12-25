@@ -31,6 +31,8 @@ export interface MembershipContext {
   readonly roomChanged: (room: Room) => void;
   readonly ended: (end: MembershipEnd) => void;
   readonly save: () => boolean;
+  /** The host told us that it is taking our seat away. */
+  readonly wasKicked: () => boolean;
 }
 
 const MAINTENANCE_INTERVAL_MS = 1_000;
@@ -172,7 +174,9 @@ export class Membership {
     if (!isSeated(room, this.me)) {
       // Conclusive only once we have seen ourselves seated: the first snapshot may come from a
       // cache that predates our join.
-      if (this.seenSeated) this.end({ problem: 'seat-lost', keepSaved: false, rejoinable: this.code });
+      if (!this.seenSeated) return;
+      const kicked = this.context.wasKicked();
+      this.end({ problem: kicked ? 'kicked' : 'seat-lost', keepSaved: false, rejoinable: kicked ? null : this.code });
       return;
     }
     this.seenSeated = true;

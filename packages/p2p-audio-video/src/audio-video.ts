@@ -22,6 +22,10 @@ export interface AudioVideoOptions {
    * remembers the permission.
    */
   readonly rejoinAfterReload?: boolean;
+  /** How to capture the microphone. Default: echo cancellation, noise suppression and automatic gain. */
+  readonly microphone?: MediaTrackConstraints;
+  /** How to capture the camera. Default: 640x480 at 24 frames per second. */
+  readonly camera?: MediaTrackConstraints;
 }
 
 export interface CallMember {
@@ -49,6 +53,8 @@ interface Announcement {
 }
 
 const ANNOUNCEMENT_TYPE = 'av:state';
+/** "Tell me your state": from a player whose application opened the call only after the links came up. */
+const ASK_TYPE = 'av:ask';
 const NOT_IN_CALL: Announcement = { inCall: false, mic: false, muted: false, speaking: false, camera: false };
 
 const MICROPHONE_CONSTRAINTS: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
@@ -93,6 +99,9 @@ export class AudioVideo {
   private readonly rejoinAfterReload: boolean;
   private readonly rejoinKey: string;
   private previousPhase: SessionPhase | null = null;
+  /** Increased by every join and leave: a join that finishes late is then dropped. */
+  private joinAttempt = 0;
+  private disposed = false;
   private readonly subscriptions: Unsubscribe[];
 
   constructor(
@@ -101,8 +110,8 @@ export class AudioVideo {
   ) {
     this.rejoinAfterReload = options.rejoinAfterReload ?? false;
     this.rejoinKey = `${session.config.namespace}:audio-video:joined`;
-    this.mic = new CaptureDevice('audio', MICROPHONE_CONSTRAINTS, session.environment);
-    this.cam = new CaptureDevice('video', CAMERA_CONSTRAINTS, session.environment);
+    this.mic = new CaptureDevice('audio', options.microphone ?? MICROPHONE_CONSTRAINTS, session.environment);
+    this.cam = new CaptureDevice('video', options.camera ?? CAMERA_CONSTRAINTS, session.environment);
     this.voice = new VoiceActivity(session.environment);
     this.calls = new CallMesh(session, (message, error) => session.logger.warn(`[p2p-audio-video] ${message}`, error));
 
@@ -144,33 +153,36 @@ export class AudioVideo {
       this.locallyMutedValue.subscribe(() => this.applyLocalMutes()),
       session.phase.subscribe((phase) => this.onSessionPhase(phase)),
     ];
+    session.broadcast(ASK_TYPE);
   }
 
   /** Call from a click. Without a usable microphone the player joins to listen. */
   async join(): Promise<void> {
-    if (this.joinedValue.get() || this.joiningValue.get() || this.session.phase.get() !== 'active') return;
+    if (this.disposed || this.joinedValue.get() || this.joiningValue.get() || this.session.phase.get() !== 'active') return;
+    const attempt = ++this.joinAttempt;
     this.joiningValue.set(true);
     try {
       await this.mic.start();
-      if (this.session.phase.get() !== 'active') {
-        this.mic.stop();
-        return;
-      }
+      if (attempt !== this.joinAttempt) return; // left while the prompt was open
       this.calls.start({ audio: this.mic.track.get(), video: this.cam.track.get() });
       this.joinedValue.set(true);
       this.rememberCall();
     } finally {
-      this.joiningValue.set(false);
+      if (attempt === this.joinAttempt) this.joiningValue.set(false);
     }
   }
 
+  /** Leaves the call, or calls off joining it. Turns the camera off too, also when it was only a preview. */
   leave(): void {
-    if (!this.joinedValue.get() && !this.joiningValue.get()) return;
-    this.calls.stop();
-    this.mic.stop();
+    if (this.joinedValue.get() || this.joiningValue.get()) {
+      this.joinAttempt++;
+      this.calls.stop();
+      this.mic.stop();
+      this.joiningValue.set(false);
+      this.joinedValue.set(false);
+      this.forgetCall();
+    }
     this.cam.stop();
-    this.joinedValue.set(false);
-    this.forgetCall();
   }
 
   setMuted(muted: boolean): void {
@@ -181,9 +193,29 @@ export class AudioVideo {
     this.mutedValue.update((muted) => !muted);
   }
 
-  /** Call from a click. Works before joining too, for a preview. */
+  /**
+   * While in the call without a working microphone: tries to get it again, for example after the
+   * user allowed access. Call from a click.
+   */
+  async retryMicrophone(): Promise<void> {
+    if (this.joinedValue.get()) await this.mic.start();
+  }
+
+  /**
+   * Which device to use, by its id from `navigator.mediaDevices.enumerateDevices()`. Switches over
+   * at once when live. Returns false when the device could not be used: the previous one stays on.
+   */
+  setMicrophoneDevice(deviceId: string): Promise<boolean> {
+    return this.mic.reconfigure({ deviceId: { exact: deviceId } });
+  }
+
+  setCameraDevice(deviceId: string): Promise<boolean> {
+    return this.cam.reconfigure({ deviceId: { exact: deviceId } });
+  }
+
+  /** Call from a click. Works before joining too, for a preview. After a failure, it tries again. */
   async setCameraEnabled(enabled: boolean): Promise<void> {
-    if (enabled) await this.cam.start();
+    if (enabled && !this.disposed) await this.cam.start();
     else this.cam.stop();
   }
 
@@ -198,6 +230,7 @@ export class AudioVideo {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.leave();
     this.calls.dispose();
     this.voice.stop();
@@ -205,6 +238,7 @@ export class AudioVideo {
   }
 
   private onMessage(message: PeerMessage): void {
+    if (message.type === ASK_TYPE) this.session.sendTo(message.from, ANNOUNCEMENT_TYPE, this.ownAnnouncement.get());
     if (message.type !== ANNOUNCEMENT_TYPE) return;
     const announcement = toAnnouncement(message.payload);
     this.announcements.update((all) => ({ ...all, [message.from]: announcement }));
@@ -239,7 +273,8 @@ export class AudioVideo {
       if (callRoom !== null && callRoom === this.session.roomCode.get()) void this.join();
       return;
     }
-    this.leave();
+    // Not on the way into the first room: a camera preview in the lobby goes on.
+    if (previous === 'active' || this.joiningValue.get()) this.leave();
     // The reload did not get the seat back: whatever room comes next, joining its call takes a click.
     if (phase === 'idle' && previous === 'recovering') this.forgetCall();
   }

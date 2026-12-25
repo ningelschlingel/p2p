@@ -1,6 +1,7 @@
 // Session
 export { createSession, Session } from './session/session.js';
 export type { CreateRoomOptions, JoinOptions, SessionDependencies, SessionMedia, SessionPhase } from './session/session.js';
+export { AttemptSupersededError, isAttemptSuperseded } from './session/turn.js';
 export { DEFAULT_SESSION_CONFIG, resolveSessionConfig } from './session/session-config.js';
 export type { SessionConfig } from './session/session-config.js';
 export type { Command, Update } from './session/session-bus.js';
@@ -31,6 +32,7 @@ export type { PeerPresence } from './domain/presence.js';
 
 // Ports
 export type { NewRoom, RoomDirectory, SeatClaim, SeatIncarnation, SeatMode } from './ports/room-directory.js';
+export type { RoomChange, RoomStore, StoredRoom } from './ports/room-store.js';
 export type { DataChannel, MediaCall, MediaKind, OutgoingTracks, Transport, TransportStatus } from './ports/transport.js';
 export type { SavedSession, SessionPersistence } from './ports/session-persistence.js';
 export type { PageEnvironment } from './ports/page-environment.js';
@@ -39,6 +41,8 @@ export type { Logger } from './ports/logger.js';
 // Adapters
 export { InMemoryRoomBackend } from './adapters/in-memory-room-directory.js';
 export type { InMemoryDirectoryOptions } from './adapters/in-memory-room-directory.js';
+export { RuleDirectory } from './adapters/rule-directory.js';
+export type { RuleDirectoryOptions } from './adapters/rule-directory.js';
 export { InMemoryNetwork } from './adapters/in-memory-transport.js';
 export type { InMemoryTransportOptions } from './adapters/in-memory-transport.js';
 export { localStorageSessionPersistence, memorySessionPersistence } from './adapters/session-persistence.js';
