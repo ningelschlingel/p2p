@@ -1,6 +1,6 @@
 {
   "name": "@ningelschlingel/p2p-session",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "Core session layer for browser p2p: rooms, seats, host, presence, adapter contract.",
   "type": "module",
   "main": "./dist/index.js",

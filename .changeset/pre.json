@@ -8,5 +8,7 @@
     "@ningelschlingel/p2p-transfer": "0.1.0-alpha.0",
     "@ningelschlingel/p2p-transport-peerjs": "0.1.0-alpha.0"
   },
-  "changesets": []
+  "changesets": [
+    "harden-session-and-sync"
+  ]
 }

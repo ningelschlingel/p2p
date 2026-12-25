@@ -1,6 +1,6 @@
 {
   "name": "@ningelschlingel/p2p-audio-video",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "Voice and video calls on top of p2p-session.",
   "type": "module",
   "main": "./dist/index.js",
@@ -32,7 +32,7 @@
     "@ningelschlingel/p2p-session": "^0.1.0-alpha.0"
   },
   "devDependencies": {
-    "@ningelschlingel/p2p-session": "^0.1.0-alpha.0"
+    "@ningelschlingel/p2p-session": "^0.1.0-alpha.1"
   },
   "license": "MIT"
 }
