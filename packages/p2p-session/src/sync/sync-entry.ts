@@ -1,4 +1,5 @@
 import type { SeatId } from '../domain/identifiers.js';
+import { HOUR } from '../shared/time.js';
 
 /**
  *   host   the current host sets the order, and may reject entries. The order is final once the
@@ -42,6 +43,11 @@ export type SyncValueGuard<T> = (value: unknown) => value is T;
 export type SyncAuthorization<T> = (value: T, from: SeatId) => boolean;
 
 export const MAX_ENTRY_ID_LENGTH = 32;
+/**
+ * Logical time never runs behind what was seen before, so one entry from the far future would drag
+ * everyone's clock there for good. Generous, because a device's own clock may honestly be wrong.
+ */
+const MAX_SEQ_AHEAD_MS = 24 * HOUR;
 const MAX_SEAT_ID_LENGTH = 64;
 
 /** Entries come from other browsers: keep only well-formed ones with well-formed values. */
@@ -55,7 +61,7 @@ export function isWellFormedEntry<T>(value: unknown, isValid: SyncValueGuard<T>)
     typeof entry === 'object' &&
     entry !== null &&
     isEntryId(entry.id) &&
-    Number.isFinite(entry.seq) &&
+    isPlausibleSeq(entry.seq) &&
     typeof entry.from === 'string' &&
     entry.from.length > 0 &&
     entry.from.length <= MAX_SEAT_ID_LENGTH &&
@@ -70,4 +76,8 @@ export function isEntryId(value: unknown): value is string {
 /** Total order: by seq, ties broken by id, so that every player sorts alike. */
 export function compareEntries(a: LoggedEntry<unknown>, b: LoggedEntry<unknown>): number {
   return a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+function isPlausibleSeq(seq: unknown): boolean {
+  return Number.isSafeInteger(seq) && (seq as number) >= 0 && (seq as number) <= Date.now() + MAX_SEQ_AHEAD_MS;
 }

@@ -15,7 +15,7 @@ import { isFileRef, MAX_ID_LENGTH, MAX_NAME_LENGTH, MAX_TYPE_LENGTH, type FileRe
 /**
  *   fetching  on its way; `received` of `size` bytes are here
  *   ready     here, and served to others who ask
- *   missing   nobody reachable has it. Tried again whenever another player connects.
+ *   missing   nobody reachable has it. Tried again whenever another player connects, and now and then.
  *   evicted   dropped to keep memory within maxHeldBytes. release() it to fetch it again.
  */
 export type FileState =
@@ -50,6 +50,8 @@ const REQUEST_WINDOW = 8;
 /** A source that sends nothing for this long is replaced by the next one. */
 const STALL_TIMEOUT_MS = 15_000;
 const STALL_CHECK_INTERVAL_MS = 1_000;
+/** Players who did not have a missing file may have fetched it since. */
+const MISSING_RETRY_MS = 30_000;
 const ID_LENGTH = 16;
 const DEFAULT_NAME = 'file';
 
@@ -108,7 +110,8 @@ export class FileTransfer {
   /** Keeps my file, to be served to whoever asks. Put the returned ref wherever the file should show up. */
   async share(file: Blob, name: string = fileNameOf(file)): Promise<FileRef> {
     const owner = this.session.me.get();
-    if (!owner) throw new Error('Not in a room');
+    const room = this.session.roomCode.get();
+    if (!owner || !room) throw new Error('Not in a room');
     if (file.size > this.maxFileBytes) throw new RangeError(`File too big: ${file.size} bytes, at most ${this.maxFileBytes}`);
     const ref: FileRef = {
       id: randomToken(ID_LENGTH),
@@ -118,6 +121,7 @@ export class FileTransfer {
       sha256: await sha256Hex(file),
       owner,
     };
+    if (this.session.roomCode.get() !== room) throw new Error('Left the room while the file was being prepared');
     this.hold(ref, file, true);
     return ref;
   }
@@ -163,7 +167,8 @@ export class FileTransfer {
       this.setState(download.ref.id, { status: 'missing' });
       return;
     }
-    this.reportProgress(download);
+    // A missing file stays missing until something of it arrives: asking again is not progress.
+    if (this.states.get()[download.ref.id]?.status !== 'missing') this.reportProgress(download);
     this.requestMore(download);
   }
 
@@ -178,18 +183,18 @@ export class FileTransfer {
     }
   }
 
-  private receiveChunk(payload: unknown): void {
+  private receiveChunk(from: SeatId, payload: unknown): void {
     const chunk = payload as { id?: unknown; i?: unknown; d?: unknown } | undefined;
     if (typeof chunk?.id !== 'string' || typeof chunk.i !== 'number' || typeof chunk.d !== 'string') return;
     const download = this.downloads.get(chunk.id);
-    if (!download) return;
+    if (!download?.isExpectedFrom(from)) return;
     let bytes: Uint8Array<ArrayBuffer>;
     try {
       bytes = fromBase64(chunk.d);
     } catch {
       return; // garbled: asked again when the source is replaced as stalled
     }
-    if (!download.accept(chunk.i, bytes, Date.now())) return;
+    if (!download.accept(from, chunk.i, bytes, Date.now())) return;
     if (download.isComplete) {
       void this.complete(download);
       return;
@@ -200,9 +205,18 @@ export class FileTransfer {
 
   private async complete(download: Download): Promise<void> {
     const file = download.assemble();
-    const sha256 = await sha256Hex(file);
+    let sha256: string | null = null;
+    try {
+      sha256 = await sha256Hex(file);
+    } catch (error) {
+      this.session.logger.warn('[p2p-transfer] file could not be checked', error); // counts as a mismatch
+    }
     if (this.downloads.get(download.ref.id) !== download) return; // released meanwhile
     if (sha256 !== download.ref.sha256) {
+      if (download.chunkCount === 0) {
+        this.setState(download.ref.id, { status: 'missing' }); // the ref itself is wrong: nobody can help
+        return;
+      }
       download.restart(); // someone sent something else: start over with the next player
       this.askNextSource(download);
       return;
@@ -215,7 +229,7 @@ export class FileTransfer {
     // Someone (back) in reach: they may have what nobody else had.
     for (const download of this.downloads.values()) {
       if (download.source !== null) continue;
-      download.asked.delete(seatId);
+      download.askAgain(seatId);
       this.askNextSource(download);
     }
   }
@@ -227,7 +241,12 @@ export class FileTransfer {
   private replaceStalledSources(): void {
     const now = Date.now();
     for (const download of this.downloads.values()) {
+      if (download.isComplete) continue; // being checked
       if (download.isStalled(now, STALL_TIMEOUT_MS)) this.askNextSource(download);
+      else if (download.source === null && now - download.lastProgressAt > MISSING_RETRY_MS) {
+        download.askEveryoneAgain();
+        this.askNextSource(download);
+      }
     }
   }
 
@@ -239,7 +258,7 @@ export class FileTransfer {
         void this.serve(message.from, message.payload);
         break;
       case TransferMessageType.Chunk:
-        this.receiveChunk(message.payload);
+        this.receiveChunk(message.from, message.payload);
         break;
       case TransferMessageType.None:
         this.onNotAvailable(message.from, message.payload);
@@ -258,7 +277,15 @@ export class FileTransfer {
     }
     held.usedAt = Date.now();
     const start = index * CHUNK_BYTES;
-    const bytes = new Uint8Array(await held.blob.slice(start, start + CHUNK_BYTES).arrayBuffer());
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await held.blob.slice(start, start + CHUNK_BYTES).arrayBuffer());
+    } catch (error) {
+      // A file on disk that was changed or deleted since: we do not have it any more.
+      this.session.logger.warn('[p2p-transfer] shared file can no longer be read', error);
+      this.session.sendTo(to, TransferMessageType.None, { id: want.id });
+      return;
+    }
     this.session.sendTo(to, TransferMessageType.Chunk, { id: want.id, i: index, d: toBase64(bytes) });
   }
 

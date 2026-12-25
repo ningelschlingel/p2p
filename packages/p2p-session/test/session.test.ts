@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createSession,
+  isAttemptSuperseded,
   InMemoryNetwork,
   InMemoryRoomBackend,
   memorySessionPersistence,
   staticPageEnvironment,
+  type RoomDirectory,
   type Session,
   type SessionPersistence,
 } from '../src/index.js';
@@ -16,9 +18,9 @@ class World {
   readonly network = new InMemoryNetwork();
   private readonly sessions: Session[] = [];
 
-  player(user: string, persistence: SessionPersistence = memorySessionPersistence(), maxMessageBytes?: number): Session {
+  player(user: string, persistence: SessionPersistence = memorySessionPersistence(), maxMessageBytes?: number, directory: RoomDirectory = this.backend.connect(user)): Session {
     const session = createSession({
-      directory: this.backend.connect(user),
+      directory,
       transport: this.network.createTransport(maxMessageBytes ? { maxMessageBytes } : {}),
       persistence,
       environment: staticPageEnvironment(),
@@ -198,5 +200,150 @@ describe('session', () => {
   it('refuses message types reserved for the session', async () => {
     const { host } = await roomOfTwo();
     expect(() => host.broadcast('_ping')).toThrow(RangeError);
+  });
+
+  describe('when the application changes its mind', () => {
+    const superseded = (error: unknown) => (isAttemptSuperseded(error) ? 'superseded' : error);
+
+    /** A player whose directory answers this operation late. */
+    function slowPlayer(user: string, slow: 'takeSeat' | 'leave' | 'create', ms: number, persistence = memorySessionPersistence()): Session {
+      const directory = world.backend.connect(user);
+      const operation = directory[slow].bind(directory) as (...args: unknown[]) => Promise<unknown>;
+      const late = async (...args: unknown[]) => {
+        if (slow === 'leave') await new Promise((resolve) => setTimeout(resolve, ms));
+        const result = await operation(...args);
+        if (slow !== 'leave') await new Promise((resolve) => setTimeout(resolve, ms));
+        return result;
+      };
+      Object.assign(directory, { [slow]: late });
+      return world.player(user, persistence, undefined, directory);
+    }
+
+    it('keeps only the newest of two rooms created at once', async () => {
+      const player = slowPlayer('player', 'create', 100);
+      const first = player.createRoom({ name: 'P' }).catch(superseded);
+      const second = player.createRoom({ name: 'P' });
+      await elapse(500);
+
+      expect(await first).toBe('superseded');
+      expect(player.roomCode.get()).toBe(await second);
+      expect(player.isHost.get()).toBe(true);
+      expect(player.players.get()).toHaveLength(1);
+    });
+
+    it('gives the seat back when leaving while joining', async () => {
+      const host = world.player('host');
+      const code = await host.createRoom({ name: 'Host' });
+      const guest = slowPlayer('guest', 'takeSeat', 100);
+      const joining = guest.joinRoom(code, { name: 'Guest' }).catch(superseded);
+      await elapse(50);
+      await guest.leave();
+      await elapse(500);
+
+      expect(await joining).toBe('superseded');
+      expect(guest.phase.get()).toBe('idle');
+      expect(guest.problem.get()).toBeNull();
+      expect(Object.keys(world.backend.peek(code)!.seats)).toHaveLength(1);
+    });
+
+    it('joins the next room although the goodbye to the last one takes long', async () => {
+      const first = await world.player('h1').createRoom({ name: 'H1' });
+      const second = await world.player('h2').createRoom({ name: 'H2' });
+      const guest = slowPlayer('guest', 'leave', 1_000);
+      await guest.joinRoom(first, { name: 'Guest' });
+
+      void guest.leave();
+      const joining = guest.joinRoom(second, { name: 'Guest' });
+      await elapse(5_000);
+      await joining;
+
+      expect(guest.phase.get()).toBe('active');
+      expect(guest.roomCode.get()).toBe(second);
+      expect(guest.connectedPeers.get()).toHaveLength(1);
+      expect(Object.keys(world.backend.peek(first)!.seats)).toHaveLength(1);
+    });
+
+    it('stays in the room when the code of the next one is wrong', async () => {
+      const { host, guest, code } = await roomOfTwo();
+      await expect(guest.joinRoom('WRONG', { name: 'Guest' })).rejects.toMatchObject({ code: 'not-found' });
+
+      expect(guest.phase.get()).toBe('active');
+      expect(guest.roomCode.get()).toBe(code);
+      expect(host.players.get().every((player) => player.connected)).toBe(true);
+    });
+
+    it('moves from one room to another', async () => {
+      const { guest, code } = await roomOfTwo();
+      const other = await world.player('other').createRoom({ name: 'Other' });
+      await guest.joinRoom(other, { name: 'Moved' });
+      await elapse(2_000);
+
+      expect(guest.roomCode.get()).toBe(other);
+      expect(guest.name.get()).toBe('Moved');
+      expect(guest.connectedPeers.get()).toHaveLength(1);
+      expect(Object.keys(world.backend.peek(code)!.seats)).toHaveLength(1);
+    });
+
+    it('does not come to life after dispose', async () => {
+      const player = slowPlayer('player', 'create', 100);
+      const creating = player.createRoom({ name: 'P' }).catch(superseded);
+      await elapse(50);
+      player.dispose();
+      await elapse(500);
+
+      expect(await creating).toBe('superseded');
+      expect(player.phase.get()).not.toBe('active');
+      await expect(player.createRoom({ name: 'P' })).rejects.toThrow('disposed');
+    });
+
+    it('lets a join interrupt a recovery, and gives the old seat up', async () => {
+      const saved = memorySessionPersistence();
+      const { code } = await roomOfTwo();
+      const before = world.player('returning', saved);
+      await before.joinRoom(code, { name: 'R' });
+      before.dispose();
+      const next = await world.player('next').createRoom({ name: 'N' });
+
+      const after = slowPlayer('returning', 'takeSeat', 200, saved);
+      const restoring = after.restore();
+      await elapse(100);
+      const joining = after.joinRoom(next, { name: 'R' });
+      await elapse(2_000);
+      await Promise.all([restoring, joining]);
+
+      expect(after.roomCode.get()).toBe(next);
+      expect(saved.load()?.roomCode).toBe(next);
+      expect(Object.keys(world.backend.peek(code)!.seats)).toHaveLength(2);
+    });
+  });
+
+  it('lets the host kick a player, who learns why', async () => {
+    const { host, guest } = await roomOfTwo();
+    await expect(guest.kick(host.me.get()!)).rejects.toMatchObject({ code: 'denied' });
+    await host.kick(guest.me.get()!);
+    await elapse(100);
+
+    expect(host.players.get()).toHaveLength(1);
+    expect(guest.phase.get()).toBe('idle');
+    expect(guest.problem.get()).toBe('kicked');
+    expect(guest.rejoinableRoom.get()).toBeNull();
+  });
+
+  it('lets the host hand its role to another player', async () => {
+    const { host, guest } = await roomOfTwo();
+    await host.transferHost(guest.me.get()!);
+    await elapse(100);
+
+    expect(guest.isHost.get()).toBe(true);
+    expect(host.isHost.get()).toBe(false);
+    expect(host.phase.get()).toBe('active');
+  });
+
+  it('tells whether it is registered for signaling', async () => {
+    const host = world.player('host');
+    expect(host.signaling.get()).toBe('stopped');
+    await host.createRoom({ name: 'Host' });
+    await elapse(100);
+    expect(host.signaling.get()).toBe('ready');
   });
 });

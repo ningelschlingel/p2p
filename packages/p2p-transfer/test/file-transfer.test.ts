@@ -108,4 +108,44 @@ describe('file transfer', () => {
 
     expect((await readyFile(receiver.transfer, ref.id)).size).toBe(0);
   });
+
+  it('ignores chunks from players who were not asked', async () => {
+    const owner = await player('owner');
+    const receiver = await player('receiver', owner.code);
+    const stranger = await player('stranger', owner.code);
+    await vi.waitFor(() => expect(receiver.session.connectedPeers.get()).toHaveLength(2));
+    const content = randomBytes(100_000);
+    const ref = await owner.transfer.share(new Blob([content]), 'data.bin');
+
+    receiver.transfer.fetch(ref);
+    const forged = btoa(String.fromCharCode(...new Uint8Array(100_000 - 3 * 32_768)));
+    stranger.session.sendTo(receiver.session.me.get()!, 'transfer:chunk', { id: ref.id, i: 3, d: forged });
+
+    const file = await readyFile(receiver.transfer, ref.id);
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(content);
+  });
+
+  it('finds an honest source after one that sends something else', async () => {
+    const owner = await player('owner');
+    const liar = await player('liar', owner.code);
+    const ref = await owner.transfer.share(new Blob([randomBytes(20_000)]), 'data.bin');
+    const honest = await player('honest', owner.code);
+    await vi.waitFor(() => expect(honest.session.connectedPeers.get()).toHaveLength(2));
+    honest.transfer.fetch(ref);
+    await readyFile(honest.transfer, ref.id);
+    // The liar claims the same id for a file of the same size, and pretends to be the owner.
+    const held = (liar.transfer as unknown as { held: Map<string, unknown> }).held;
+    held.set(ref.id, { ref, blob: new Blob([randomBytes(20_000)]), own: true, usedAt: 0 });
+
+    const receiver = await player('receiver', owner.code);
+    await vi.waitFor(() => expect(receiver.session.connectedPeers.get()).toHaveLength(3));
+    receiver.transfer.fetch({ ...ref, owner: liar.session.me.get()! });
+    await readyFile(receiver.transfer, ref.id);
+  });
+
+  it('refuses to share a file prepared for a room that was left meanwhile', async () => {
+    const owner = await player('owner');
+    const sharing = owner.transfer.share(new Blob([randomBytes(200_000)]));
+    await Promise.all([expect(sharing).rejects.toThrow('Left the room'), owner.session.leave()]);
+  });
 });

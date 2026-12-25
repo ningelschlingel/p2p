@@ -21,6 +21,8 @@ export interface Update {
 const BusFrame = {
   Command: '_cmd',
   Update: '_upd',
+  /** Host -> one player: "I am taking your seat away", so that they can tell it from an accident. */
+  Kick: '_kick',
 } as const;
 
 const RESERVED_PREFIX = '_';
@@ -55,6 +57,7 @@ export class SessionBus {
   private readonly updates = new Emitter<Update>();
   private readonly directMessages = new Emitter<PeerMessage>();
   private heldUpdates: HeldUpdate[] = [];
+  private kicked = false;
 
   constructor(
     private readonly mesh: PeerMesh,
@@ -106,6 +109,15 @@ export class SessionBus {
     return true;
   }
 
+  /** Host only. Just the announcement: the seat itself is taken away in the directory. */
+  announceKick(to: SeatId): void {
+    this.mesh.send(to, BusFrame.Kick);
+  }
+
+  get wasKicked(): boolean {
+    return this.kicked;
+  }
+
   /** Call after the room changed: updates that were ahead of our view of the room may count now. */
   deliverHeldUpdates(): void {
     const room = this.context.room();
@@ -119,6 +131,7 @@ export class SessionBus {
 
   reset(): void {
     this.heldUpdates = [];
+    this.kicked = false;
   }
 
   private route(message: PeerMessage): void {
@@ -128,6 +141,9 @@ export class SessionBus {
         break;
       case BusFrame.Update:
         this.receiveUpdate(message);
+        break;
+      case BusFrame.Kick:
+        if (message.from === this.context.room()?.hostId) this.kicked = true;
         break;
       default:
         if (!message.type.startsWith(RESERVED_PREFIX)) this.directMessages.emit(message);

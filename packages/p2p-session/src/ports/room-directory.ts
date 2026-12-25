@@ -34,10 +34,13 @@ export interface SeatIncarnation {
  *
  * The backend must enforce these rules itself, because clients are not trusted:
  *   - a user changes only seats that carry its own user id
- *   - only the host may evict and touch
+ *   - only the host may evict, touch and transfer the host role
  *   - a room never has more seats than maxPlayers, and maxPlayers never changes
  *   - a joiner may free a seat only if it was not seen for a long time (the backend decides how long)
  *   - every host change increases hostEpoch by exactly 1
+ *   - anyone seated may claim the host role at any time: the backend cannot tell whether the host is
+ *     gone. The host refreshes its `lastSeen` too rarely to go by, and a rule built on it would hold
+ *     up the takeover after a crash. Players can disrupt a room this way, but not enter one.
  *   - nobody can list rooms: only who knows a code can read that room
  *
  * Every operation either succeeds or throws a DirectoryError.
@@ -77,6 +80,9 @@ export interface RoomDirectory {
    * players race, exactly one gets true.
    */
   claimHost(code: RoomCode, actor: SeatId, expectedHost: SeatId): Promise<boolean>;
+
+  /** Host only. Makes `to` the host. Throws `denied` when `to` holds no seat. */
+  transferHost(code: RoomCode, actor: SeatId, to: SeatId): Promise<void>;
 
   /**
    * "My tab is closing": clears the seat's address, keeping the seat for a reload to pick up. Called

@@ -144,4 +144,106 @@ describe('sync channel', () => {
 
     expect(values(late.channel)).toEqual(['first move', 'second move']);
   });
+
+  it.each<SyncOrdering>(['peers', 'host'])('with %s ordering, gives the history to a channel opened late', async (ordering) => {
+    const options = { name: 'late', isValid: isText };
+    const open = (session: Session) =>
+      ordering === 'host' ? createSyncChannel(session, { ...options, ordering }) : createSyncChannel(session, { ...options, ordering });
+    const a = await player('a', ordering);
+    const b = await player('b', ordering, a.code);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    // Once opened late by the guest, and once by the host.
+    const early = open(a.session);
+    early.append('from a');
+    const late = open(b.session);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(values(late)).toEqual(['from a']);
+
+    early.dispose();
+    const again = open(a.session);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(values(again)).toEqual(['from a']);
+  });
+
+  it.each<SyncOrdering>(['peers', 'host'])('with %s ordering, delivers a history too big for one message', async (ordering) => {
+    const a = await player('a', ordering);
+    for (let index = 0; index < 6; index++) a.channel.append(String(index).repeat(900_000));
+    const late = await player('late', ordering, a.code);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(values(late.channel).map((value) => value[0])).toEqual(['0', '1', '2', '3', '4', '5']);
+    expect(() => a.channel.append('x'.repeat(1_000_001))).toThrow(RangeError);
+  });
+
+  it('with host ordering, confirms an entry whose author heard of the host change before the new host did', async () => {
+    const host = await player('host', 'host');
+    const next = await player('next', 'host', host.code);
+    const author = await player('author', 'host', host.code);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    // The new host's directory is slow to tell it: until then it takes no commands.
+    const membership = (next.session as unknown as { membership: { onRoomChanged(room: unknown): void } }).membership;
+    const onRoomChanged = membership.onRoomChanged.bind(membership);
+    membership.onRoomChanged = (room) => void setTimeout(() => onRoomChanged(room), 300);
+    await host.session.leave();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(author.session.hostId.get()).toBe(next.session.me.get());
+    expect(next.session.isHost.get()).toBe(false);
+    author.channel.append('in the gap');
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(author.channel.entries.get()).toMatchObject([{ value: 'in the gap', pending: false }]);
+    expect(values(next.channel)).toEqual(['in the gap']);
+  });
+
+  it('with host ordering, does not let a player go around the rules', async () => {
+    const host = await player('host', 'host', undefined, () => false);
+    const cheat = await player('cheat', 'host', host.code);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    cheat.session.sendCommand('notes:catch-up', { entries: [{ id: 'FORGED', seq: 1, from: host.session.me.get(), value: 'forged' }] });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(values(host.channel)).toEqual([]);
+  });
+
+  it('with host ordering, gets the log back after the host reloaded', async () => {
+    const saved = memorySessionPersistence();
+    const open = () => {
+      const session = createSession({
+        directory: backend.connect('host'),
+        transport: network.createTransport(),
+        persistence: saved,
+        environment: staticPageEnvironment(),
+        logger: { warn: () => undefined },
+      });
+      sessions.push(session);
+      return { session, channel: createSyncChannel(session, { name: 'notes', ordering: 'host', isValid: isText }) };
+    };
+    const before = open();
+    const code = await before.session.createRoom({ name: 'host' });
+    const guest = await player('guest', 'host', code);
+    before.channel.append('kept');
+    await vi.advanceTimersByTimeAsync(2_000);
+    before.session.dispose();
+
+    const after = open();
+    await after.session.restore();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(after.session.isHost.get()).toBe(true);
+    expect(values(after.channel)).toEqual(['kept']);
+    expect(values(guest.channel)).toEqual(['kept']);
+  });
+
+  it('is not dragged into the far future by one entry', async () => {
+    const a = await player('a', 'peers');
+    const cheat = await player('cheat', 'peers', a.code);
+    await vi.advanceTimersByTimeAsync(2_000);
+    cheat.session.broadcast('notes:entry', { id: 'FAR', seq: Number.MAX_VALUE, from: 'X', value: 'poison' });
+    await vi.advanceTimersByTimeAsync(100);
+    a.channel.append('fine');
+
+    expect(values(a.channel)).toEqual(['fine']);
+    expect(a.channel.entries.get()[0]!.seq).toBeLessThanOrEqual(Date.now());
+  });
 });

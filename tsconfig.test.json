@@ -9,6 +9,9 @@
       "node"
     ],
     "paths": {
+      "@ningelschlingel/p2p-session/testing": [
+        "./packages/p2p-session/src/testing/index.ts"
+      ],
       "@ningelschlingel/p2p-session": [
         "./packages/p2p-session/src/index.ts"
       ],
@@ -20,6 +23,9 @@
       ],
       "@ningelschlingel/p2p-transfer": [
         "./packages/p2p-transfer/src/index.ts"
+      ],
+      "@ningelschlingel/p2p-transport-peerjs": [
+        "./packages/p2p-transport-peerjs/src/index.ts"
       ]
     }
   },

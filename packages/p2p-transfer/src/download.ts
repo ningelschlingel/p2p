@@ -11,6 +11,12 @@ export class Download {
   source: SeatId | null = null;
   /** Asked already, this round. */
   readonly asked = new Set<SeatId>();
+  /** Sent something that was not the file: never asked again. */
+  private readonly distrusted = new Set<SeatId>();
+  /** Whose chunks we hold. */
+  private readonly contributors = new Set<SeatId>();
+  /** After a mismatch among several contributors: one source per attempt, so that the culprit shows. */
+  private singleSource = false;
   receivedBytes = 0;
   lastProgressAt = Date.now();
 
@@ -34,6 +40,7 @@ export class Download {
 
   /** Changes the source. Whatever was asked of the old one is asked of the new one. */
   assign(source: SeatId | null, now: number): void {
+    if (this.singleSource && source !== this.source) this.discardChunks();
     this.source = source;
     if (source) this.asked.add(source);
     this.inFlight.clear();
@@ -53,11 +60,17 @@ export class Download {
     return requests;
   }
 
+  /** Takes chunks only from players who were asked for this file: nobody else has any business sending them. */
+  isExpectedFrom(seatId: SeatId): boolean {
+    return this.singleSource ? seatId === this.source : this.asked.has(seatId) && !this.distrusted.has(seatId);
+  }
+
   /** Returns whether the chunk was new. A chunk from an earlier source is welcome too. */
-  accept(index: number, bytes: Uint8Array<ArrayBuffer>, now: number): boolean {
+  accept(from: SeatId, index: number, bytes: Uint8Array<ArrayBuffer>, now: number): boolean {
     if (!Number.isInteger(index) || index < 0 || index >= this.chunkCount || this.chunks[index]) return false;
     if (bytes.length !== this.expectedLength(index)) return false;
     this.chunks[index] = bytes;
+    this.contributors.add(from);
     this.receivedCount++;
     this.receivedBytes += bytes.length;
     this.inFlight.delete(index);
@@ -69,9 +82,31 @@ export class Download {
     return new Blob(this.chunks as Uint8Array<ArrayBuffer>[], { type: this.ref.type });
   }
 
-  /** The assembled file did not match its hash: everything starts over. */
+  /**
+   * The assembled file did not match its hash: everything starts over, without whoever sent
+   * something wrong. With several contributors that is not known yet: the next attempt tells.
+   */
   restart(): void {
+    if (this.contributors.size === 1) for (const seatId of this.contributors) this.distrusted.add(seatId);
+    this.singleSource = true;
+    this.discardChunks();
+    this.askEveryoneAgain();
+  }
+
+  /** A new round: everybody still trusted may be asked again. */
+  askEveryoneAgain(): void {
+    this.asked.clear();
+    for (const seatId of this.distrusted) this.asked.add(seatId);
+  }
+
+  /** A player is (back) in reach: they may have the file now. */
+  askAgain(seatId: SeatId): void {
+    if (!this.distrusted.has(seatId)) this.asked.delete(seatId);
+  }
+
+  private discardChunks(): void {
     this.chunks.fill(undefined);
+    this.contributors.clear();
     this.receivedCount = 0;
     this.receivedBytes = 0;
     this.inFlight.clear();
