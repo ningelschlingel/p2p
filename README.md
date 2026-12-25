@@ -118,23 +118,6 @@ npm test            # runs the tests against the sources
 npm run typecheck   # type-checks packages and tests
 ```
 
-## Adding a package
-
-1. Copy `packages/p2p-chat` to `packages/<name>` and update `name`, `description` and `repository.directory`.
-2. Add `{ "path": "packages/<name>" }` to the root `tsconfig.json`, and an alias to `vitest.config.ts` and `tsconfig.test.json`.
-
-## Releasing
-
-Releases are automated with [Changesets](https://github.com/changesets/changesets) and the `Release` workflow. All packages share one version.
-
-1. With every change worth releasing, run `npm run changeset`, pick the bump (patch, minor, major) and describe the change. Commit the generated file with the change.
-2. On every push to `main`, the workflow collects the pending changesets into a "Version Packages" pull request that bumps the versions and writes the changelogs.
-3. Merging that pull request publishes the new versions to npm and creates a GitHub release per package.
-
-The suite is in alpha pre-release mode (`.changeset/pre.json`): versions look like `0.1.0-alpha.3` and are published under the npm tag `alpha`, so `npm install @ningelschlingel/p2p-session@alpha` is needed to get them. `npx changeset pre exit` ends the alpha; the next release is then a normal one.
-
-The workflow needs an npm access token with publish rights for the `@ningelschlingel` scope, stored as the repository secret `NPM_TOKEN`.
-
 ## License
 
 [MIT](LICENSE)
